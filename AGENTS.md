@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Cross-platform FFmpeg utility scripts that convert video files to H.264 or HEVC/H.265 format with hardware acceleration support and convert FLAC/WAV audio files to 256k MP3.
+Cross-platform FFmpeg utility scripts that convert video files to H.264 or HEVC/H.265 format with hardware acceleration support and convert FLAC/WAV audio files to 256k MP3. `unix/video/utility/duplicate_check_by_duration.sh` is an additional Unix-only utility that reports (and optionally moves) potential duplicate videos by whole-second duration using ffprobe only; it does not transcode.
 
 ### Directory Structure
 ```
@@ -29,7 +29,9 @@ ffmpeg_utility_scripts/
 │   │   ├── h264-wmv-transcode.sh
 │   │   ├── hevc-transcode.sh
 │   │   ├── hevc-mkv-transcode.sh
-│   │   └── transcode_all_video.sh
+│   │   ├── transcode_all_video.sh
+│   │   └── utility/
+│   │       └── duplicate_check_by_duration.sh  # Duplicate-by-duration report/move utility (dry-run default)
 │   └── audio/
 │       ├── flac-to-mp3.sh
 │       ├── wav-to-mp3.sh
@@ -54,6 +56,9 @@ ffmpeg_utility_scripts/
         ├── flac-to-mp3.ps1
         ├── wav-to-mp3.ps1
         └── transcode_all_audio.ps1
+├── tests/
+│   ├── test_*.py                              # Python unit tests (unittest)
+│   └── test_duplicate_check_by_duration.sh    # Bash end-to-end suite for the duplicate utility (mock ffprobe)
 ```
 
 ## Critical Coding Standards
@@ -67,6 +72,8 @@ set -u  # Fail on unbound variables
 shopt -s nullglob    # Globs that match nothing expand to empty
 shopt -s nocaseglob  # Case-insensitive glob matching
 ```
+
+**Sanctioned additions:** `duplicate_check_by_duration.sh` uses the stricter `set -euo pipefail`, and enables `dotglob` locally inside its collection function (restored with `shopt -u` afterward) so hidden video files are scanned. Treat these as accepted variants, not violations.
 
 **CRITICAL**: With `set -u`, you cannot:
 - Use `local` outside of functions (causes "local: can only be used in a function")
@@ -275,6 +282,8 @@ bash -n unix/video/h264-transcode.sh
 bash -n unix/video/hevc-transcode.sh
 bash -n unix/audio/flac-to-mp3.sh
 bash -n unix/audio/wav-to-mp3.sh
+bash -n unix/video/utility/duplicate_check_by_duration.sh
+bash -n tests/test_duplicate_check_by_duration.sh
 python3 -m py_compile cross-platform/hevc-mkv-transcode.py
 ```
 
@@ -284,7 +293,16 @@ shellcheck unix/video/h264-transcode.sh
 shellcheck unix/video/hevc-transcode.sh
 shellcheck unix/audio/flac-to-mp3.sh
 shellcheck unix/audio/wav-to-mp3.sh
+shellcheck unix/video/utility/duplicate_check_by_duration.sh
+shellcheck tests/test_duplicate_check_by_duration.sh
 ```
+
+### Running the Test Suites
+```bash
+bash tests/test_duplicate_check_by_duration.sh   # 328 assertions, mock ffprobe, no real media needed (~30s; includes an interrupt test)
+python3 -m unittest discover -s tests             # Python unit tests
+```
+Note: the launcher tests are platform-specific (Unix launcher tests need an executable POSIX checkout; Windows launcher tests need PowerShell), so a discover run on the "other" platform is expected to error on those cases.
 
 ### Test Scenarios
 When modifying scripts, verify these edge cases:
@@ -298,6 +316,8 @@ When modifying scripts, verify these edge cases:
 8. Audio-only files (no video)
 9. Interrupt during processing (Ctrl+C)
 
+For `duplicate_check_by_duration.sh`, additionally verify: output-path collisions (including via symlink targets), destination collisions on `--apply`, hidden files, control-character filenames, preserved-journal refusal on rerun, and journal preservation on interrupt. These are covered by `tests/test_duplicate_check_by_duration.sh`.
+
 ## Known Limitations
 
 1. **Audio Copy Compatibility**: Legacy H.264 profiles first try `-c:a copy` and retry recognized container-compatibility failures with AAC. Unrecognized FFmpeg failures remain hard failures rather than being masked by a retry.
@@ -307,6 +327,10 @@ When modifying scripts, verify these edge cases:
 3. **Subtitle Loss**: Subtitle streams are not mapped and will be lost.
 
 4. **Hardware Compatibility**: Hardware encoders require specific CPU/GPU generations. Script falls back to software encoding only if not requested.
+
+5. **Duplicate-check heuristic**: `duplicate_check_by_duration.sh` groups by rounded whole-second container duration (`format=duration`) only. Equal durations are *potential* duplicates, not proven identical content — hence dry-run by default, with moves requiring `--apply`. Files whose container duration ffprobe cannot report are skipped, filenames containing control characters are rejected, and the scan is top-level only (non-recursive, Unix-only).
+
+6. **Duplicate-check moves**: `--apply` requires an `mv` implementing `-n` (verified at runtime before moving). Moves are journaled to `<summary>.journal`; an interrupted run preserves that journal, and a rerun refuses to overwrite it until it is inspected/removed.
 
 ## Common Pitfalls
 
@@ -350,11 +374,14 @@ done
 - MKV shrink output: `_small.mp4` (the source is preserved)
 - Audio output: `.mp3` at 256 kbps
 - Temp files: `_REDU.tmp.mp4`, `_HEVC.tmp.mp4`, `_HEVC.tmp.mkv`, or `.tmp.mp3`
+- Duplicate-check reports: `durations.csv`, `possible_dupes_summary.txt` (moved duplicates keep their original names under `possible_dupe/`; an interrupted `--apply` leaves `<summary>.journal` beside the summary)
+- Duplicate-check temp files: hidden `.<report>.XXXXXX` beside each report, plus a `dupecheck.*` work directory under `${TMPDIR:-/tmp}`
 
 ## Exit Codes
 
 - `0`: Success (all files processed, or no eligible files found)
 - `1`: Failure (one or more files failed to process, or invalid arguments)
+- `130` / `143`: Interrupted by SIGINT/SIGTERM (`duplicate_check_by_duration.sh` only; an active apply journal is preserved)
 
 ## Related Documentation
 
@@ -376,3 +403,5 @@ When adding a new `transcode_cli.py` profile (example: adding a new legacy video
 - **Driver parity**: If format-specific drivers are orchestrated by `transcode_all_video.*`, add the new wrapper there too.
 
 This specific class of bug (new profile added without fallback-gate parity) has happened multiple times; treat this as a release-blocking checklist item.
+
+**Exclusion:** `unix/video/utility/duplicate_check_by_duration.sh` is intentionally outside this checklist. It is a standalone Unix-only Bash utility — not a `transcode_cli.py` profile, with no Windows counterpart and no entry in `transcode_all_video.*`. Do not add wrapper/driver parity entries for it.

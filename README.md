@@ -1,6 +1,6 @@
 # FFmpeg Utility Scripts
 
-A collection of cross-platform FFmpeg utility scripts. Supports H.264 and HEVC/H.265 video encoding with optional hardware acceleration, plus FLAC/WAV audio conversion to 256 kbps MP3.
+A collection of cross-platform FFmpeg utility scripts. Supports H.264 and HEVC/H.265 video encoding with optional hardware acceleration, plus FLAC/WAV audio conversion to 256 kbps MP3. It also includes a Unix-only utility for finding potential duplicate videos by whole-second duration.
 
 ## Features
 
@@ -14,6 +14,7 @@ A collection of cross-platform FFmpeg utility scripts. Supports H.264 and HEVC/H
 - **Smart 4K downscaling**: Automatically downscales 4K+ video to aspect-safe 1080p
 - **Smart file handling**: Renames each file with spaces at encode time (spaces → underscores), skips already-processed files
 - **File type reporting**: Counts files by extension, lists matching full file paths, and generates per-folder reports
+- **Duplicate detection (Unix)**: `duplicate_check_by_duration.sh` groups videos by whole-second duration into CSV/TXT reports — dry-run by default; `--apply` moves potential duplicates with a journal
 
 ## Repository Structure
 
@@ -41,7 +42,9 @@ A collection of cross-platform FFmpeg utility scripts. Supports H.264 and HEVC/H
 │   │   ├── h264-wmv-transcode.sh
 │   │   ├── hevc-transcode.sh
 │   │   ├── hevc-mkv-transcode.sh
-│   │   └── transcode_all_video.sh
+│   │   ├── transcode_all_video.sh
+│   │   └── utility/
+│   │       └── duplicate_check_by_duration.sh # Duplicate-by-duration report/move utility (Unix only)
 │   └── audio/
 │       ├── flac-to-mp3.sh
 │       ├── wav-to-mp3.sh
@@ -66,6 +69,9 @@ A collection of cross-platform FFmpeg utility scripts. Supports H.264 and HEVC/H
 │       ├── flac-to-mp3.ps1
 │       ├── wav-to-mp3.ps1
 │       └── transcode_all_audio.ps1
+├── tests/
+│   ├── test_*.py                         # Python unit tests (unittest)
+│   └── test_duplicate_check_by_duration.sh # Bash end-to-end tests (mock ffprobe)
 ├── HARDWARE_ACCEL_GUIDE.md        # Hardware acceleration setup guide
 └── README.md                      # This file
 ```
@@ -203,6 +209,20 @@ python3 ./cross-platform/one-level-recursive-file-type-report.py --output /path/
 .\windows\audio\wav-to-mp3.ps1
 .\windows\audio\transcode_all_audio.ps1
 ```
+
+### Duplicate Detection by Duration (Unix only)
+
+Report potential duplicate videos that share the same whole-second duration. Equal durations are only *potential* duplicates, so the default is a dry run: it writes `durations.csv` and `possible_dupes_summary.txt` in the scanned directory and moves nothing.
+
+```bash
+# Dry-run report only (default)
+./unix/video/utility/duplicate_check_by_duration.sh --dir /path/to/media
+
+# Move potential duplicates into /path/to/media/possible_dupe/
+./unix/video/utility/duplicate_check_by_duration.sh --dir /path/to/media --apply
+```
+
+Options: `--dir DIR` (default `.`), `--ext LIST` (default `avi,flv,m4v,mkv,mov,mp4,mpeg,mpg,rm,rmvb,webm,wmv`), `--dupe-dir DIR` (default `possible_dupe`), `--csv FILE` (default `durations.csv`), and `--summary FILE` (default `possible_dupes_summary.txt`); `--apply`/`--move` enables moving, `--dry-run` disables it. The scan is top-level only (non-recursive) and there is no Windows equivalent. Moves never overwrite an existing destination and are journaled to `<summary>.journal`; an interrupted `--apply` leaves that journal in place, and a rerun refuses to overwrite it until it has been inspected or removed.
 
 ### Recursive Processing
 
@@ -355,6 +375,8 @@ Invalid config quality values now fail gracefully with an `Error: ...` message (
 5. **Verification**: Validates output file integrity with ffprobe
 6. **Cleanup**: Deletes source file only after successful verification
 
+The duplicate-check utility follows a separate flow: probe each top-level video file's container duration with ffprobe, round to whole seconds, group matches into CSV/TXT reports, and only move files when `--apply` is given (moves are journaled and never overwrite existing destinations).
+
 ## Output Files
 
 - **H.264 (MP4/AVI/MOV/MPG/FLV/WMV workflows)**: Creates `*_REDU.mp4` files
@@ -366,6 +388,7 @@ Invalid config quality values now fail gracefully with an `Error: ...` message (
 - **MKV shrink workflow**: Creates `*_small.mp4` and preserves the source MKV
 - **Audio conversion**: Creates `*.mp3` files at 256 kbps for FLAC/WAV inputs
 - **Temporary**: Uses `*.tmp.mp4`, `*.tmp.mkv`, or `*.tmp.mp3` during processing (auto-cleaned)
+- **Duplicate check (Unix)**: `durations.csv` and `possible_dupes_summary.txt` reports in the scanned directory; with `--apply`, potential duplicates move to `possible_dupe/` keeping their original names. An interrupted `--apply` leaves `<summary>.journal` beside the summary, and hidden `.<report>.XXXXXX` temp files sit beside the reports during the run
 
 ## Safety Features
 
@@ -374,6 +397,7 @@ Invalid config quality values now fail gracefully with an `Error: ...` message (
 - ✓ Skips files that already have processed versions
 - ✓ Handles filenames with spaces safely
 - ✓ Validates file paths to prevent injection attacks
+- ✓ Duplicate check is dry-run by default, refuses report paths that collide with scanned inputs, never overwrites move destinations, and journals `--apply` moves so interruptions leave a record
 
 ## Encoding Settings
 
@@ -397,6 +421,8 @@ For `cross-platform/transcode_cli.py` and `cross-platform/hevc-mkv-transcode.py`
 Optional strict mode:
 
 - `--strict-cleanup`: upgrades cleanup warnings to hard failures, causing exit code `1` when cleanup issues occur.
+
+For `unix/video/utility/duplicate_check_by_duration.sh`: `0` for a clean run (including no eligible files), `1` when any file was skipped or failed to move or arguments are invalid, and `130`/`143` when interrupted by SIGINT/SIGTERM.
 
 ## Troubleshooting
 
@@ -434,6 +460,8 @@ These scripts are provided as-is for personal and commercial use. No warranty is
 ## Contributing
 
 Feel free to submit issues or pull requests for bug fixes and improvements.
+
+To run the test suites: `bash tests/test_duplicate_check_by_duration.sh` for the duplicate-check end-to-end tests (mock ffprobe; no real media needed), and `python3 -m unittest discover -s tests` for the Python unit tests (launcher tests are platform-specific).
 
 ## Checkpoint/resume mode
 
